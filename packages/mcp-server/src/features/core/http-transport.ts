@@ -15,6 +15,8 @@ import { logger } from "$/shared";
 export interface HttpTransportOptions {
   port: number;
   host: string;
+  /** API key for authentication (defaults to process.env.OBSIDIAN_API_KEY) */
+  apiKey?: string;
 }
 
 export interface HttpServerInstance {
@@ -25,11 +27,46 @@ export interface HttpServerInstance {
 // Store active transports by session ID
 const transports = new Map<string, SSEServerTransport>();
 
+/**
+ * Validate Authorization header against API key
+ */
+function validateAuth(req: Request, apiKey: string): Response | null {
+  const authHeader = req.headers.get("Authorization");
+  if (!authHeader) {
+    return Response.json(
+      { error: "Missing Authorization header" },
+      {
+        status: 401,
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "WWW-Authenticate": "Bearer",
+        },
+      },
+    );
+  }
+
+  // Support both "Bearer <token>" and raw token
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+  if (token !== apiKey) {
+    return Response.json(
+      { error: "Invalid API key" },
+      { status: 401, headers: { "Access-Control-Allow-Origin": "*" } },
+    );
+  }
+
+  return null; // Auth successful
+}
+
 export function createHttpServer(
   mcpServer: Server,
   options: HttpTransportOptions,
 ): HttpServerInstance {
   const { port, host } = options;
+  const apiKey = options.apiKey ?? process.env.OBSIDIAN_API_KEY;
+
+  if (!apiKey) {
+    throw new Error("API key required: set apiKey option or OBSIDIAN_API_KEY env var");
+  }
 
   const httpServer = Bun.serve({
     port,
@@ -44,17 +81,21 @@ export function createHttpServer(
           headers: {
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-            "Access-Control-Allow-Headers": "Content-Type, Accept",
+            "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization",
           },
         });
       }
 
       const corsHeaders = { "Access-Control-Allow-Origin": "*" };
 
-      // Health check
+      // Health check (no auth required)
       if (url.pathname === "/health") {
         return Response.json({ status: "ok" }, { headers: corsHeaders });
       }
+
+      // Validate auth for protected endpoints
+      const authError = validateAuth(req, apiKey);
+      if (authError) return authError;
 
       // SSE endpoint - establish connection
       if (url.pathname === "/sse" && req.method === "GET") {

@@ -95,7 +95,13 @@ While the configuration process is automated, it requires your explicit permissi
 The MCP server supports two transport modes:
 
 1. **stdio mode** (default): Used by Claude Desktop, communicates via standard input/output
-2. **HTTP mode**: Exposes the server on a network port for HTTP-based MCP clients
+2. **HTTP mode**: Exposes the server using SSE (Server-Sent Events) for HTTP-based MCP clients
+
+#### HTTP Server Endpoints
+
+- `GET /sse` - Establish SSE connection (returns `sessionId`)
+- `POST /message?sessionId=...` - Send messages to the server
+- `GET /health` - Health check endpoint
 
 #### Starting the HTTP Server
 
@@ -114,8 +120,8 @@ Add to your `~/.claude.json`:
 {
   "mcpServers": {
     "obsidian-mcp-tools": {
-      "type": "http",
-      "url": "http://YOUR_HOST_IP:28081/mcp",
+      "type": "sse",
+      "url": "http://YOUR_HOST_IP:28081/sse",
       "headers": {
         "Authorization": "Bearer YOUR_OBSIDIAN_API_KEY"
       }
@@ -133,7 +139,7 @@ ip route | grep default | awk '{print $3}'
 
 #### Security
 
-- **Authentication**: The HTTP server requires a valid API key via the `Authorization` header
+- **Authentication**: The server requires a valid API key via the `Authorization` header (supports both `Bearer <token>` and raw token formats)
 - **localhost only** (`127.0.0.1`): Only accessible from the same machine
 - **All interfaces** (`0.0.0.0`): Accessible from the network (required for WSL)
 - **Firewall**: You may need to allow inbound connections on the port (Windows users: `New-NetFirewallRule -DisplayName "MCP Server" -Direction Inbound -LocalPort 28081 -Protocol TCP -Action Allow`)
