@@ -95,12 +95,11 @@ While the configuration process is automated, it requires your explicit permissi
 The MCP server supports two transport modes:
 
 1. **stdio mode** (default): Used by Claude Desktop, communicates via standard input/output
-2. **HTTP mode**: Exposes the server using SSE (Server-Sent Events) for HTTP-based MCP clients
+2. **HTTP mode**: Exposes the server over HTTP for network-based MCP clients
 
 #### HTTP Server Endpoints
 
-- `GET /sse` - Establish SSE connection (returns `sessionId`)
-- `POST /message?sessionId=...` - Send messages to the server
+- `POST /mcp` - MCP endpoint (send initialize request, then use `Mcp-Session-Id` header)
 - `GET /health` - Health check endpoint
 
 #### Starting the HTTP Server
@@ -120,8 +119,8 @@ Add to your `~/.claude.json`:
 {
   "mcpServers": {
     "obsidian-mcp-tools": {
-      "type": "sse",
-      "url": "http://YOUR_HOST_IP:28081/sse",
+      "type": "http",
+      "url": "http://YOUR_HOST_IP:28081/mcp",
       "headers": {
         "Authorization": "Bearer YOUR_OBSIDIAN_API_KEY"
       }

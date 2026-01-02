@@ -1,15 +1,16 @@
 /**
- * HTTP Transport for MCP Server using SSE
+ * HTTP Transport for MCP Server
  *
- * Uses SSEServerTransport for simpler SSE-based communication.
+ * Uses WebStandardStreamableHTTPServerTransport for cross-platform compatibility.
  * Endpoints:
- *   GET  /sse     - Establish SSE connection
- *   POST /message - Send messages (requires ?sessionId=...)
- *   GET  /health  - Health check
+ *   POST /mcp - MCP messages (initialize, then use Mcp-Session-Id header)
+ *   GET  /health - Health check
  */
 
+import { randomUUID } from "node:crypto";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { logger } from "$/shared";
 
 export interface HttpTransportOptions {
@@ -24,37 +25,15 @@ export interface HttpServerInstance {
   stop: () => Promise<void>;
 }
 
-// Store active transports by session ID
-const transports = new Map<string, SSEServerTransport>();
-
-/**
- * Validate Authorization header against API key
- */
-function validateAuth(req: Request, apiKey: string): Response | null {
-  const authHeader = req.headers.get("Authorization");
-  if (!authHeader) {
-    return Response.json(
-      { error: "Missing Authorization header" },
-      {
-        status: 401,
-        headers: {
-          "Access-Control-Allow-Origin": "*",
-          "WWW-Authenticate": "Bearer",
-        },
-      },
-    );
-  }
-
-  // Support both "Bearer <token>" and raw token
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
-  if (token !== apiKey) {
-    return Response.json(
-      { error: "Invalid API key" },
-      { status: 401, headers: { "Access-Control-Allow-Origin": "*" } },
-    );
-  }
-
-  return null; // Auth successful
+function addCorsHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("Access-Control-Allow-Origin", "*");
+  headers.set("Access-Control-Expose-Headers", "Mcp-Session-Id");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 export function createHttpServer(
@@ -68,6 +47,8 @@ export function createHttpServer(
     throw new Error("API key required: set apiKey option or OBSIDIAN_API_KEY env var");
   }
 
+  const transports = new Map<string, WebStandardStreamableHTTPServerTransport>();
+
   const httpServer = Bun.serve({
     port,
     hostname: host,
@@ -80,192 +61,109 @@ export function createHttpServer(
           status: 204,
           headers: {
             "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-            "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization",
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+            "Access-Control-Allow-Headers":
+              "Content-Type, Accept, Authorization, Mcp-Session-Id, Last-Event-Id",
+            "Access-Control-Expose-Headers": "Mcp-Session-Id",
           },
         });
       }
 
-      const corsHeaders = { "Access-Control-Allow-Origin": "*" };
-
-      // Health check (no auth required)
+      // Health check (no auth)
       if (url.pathname === "/health") {
-        return Response.json({ status: "ok" }, { headers: corsHeaders });
+        return Response.json(
+          { status: "ok" },
+          { headers: { "Access-Control-Allow-Origin": "*" } },
+        );
       }
 
-      // Validate auth for protected endpoints
-      const authError = validateAuth(req, apiKey);
-      if (authError) return authError;
-
-      // SSE endpoint - establish connection
-      if (url.pathname === "/sse" && req.method === "GET") {
-        logger.debug("New SSE connection request");
-
-        return new Promise((resolve) => {
-          // Track close handlers
-          let closeHandler: (() => void) | null = null;
-
-          // Create mock ServerResponse for SSEServerTransport
-          const mockRes = {
-            writeHead: (_status: number, _headers: Record<string, string>) => {
-              // Headers handled by Bun Response
-            },
-            write: (data: string) => true, // Will be overwritten
-            on: (event: string, handler: () => void) => {
-              if (event === "close") {
-                closeHandler = handler;
-              }
-            },
-          };
-
-          const transport = new SSEServerTransport("/message", mockRes as any);
-          const sessionId = transport.sessionId;
-
-          // Create streaming response
-          const stream = new ReadableStream({
-            start(controller) {
-              const encoder = new TextEncoder();
-
-              // Wire up the write function to the stream
-              mockRes.write = (data: string) => {
-                try {
-                  controller.enqueue(encoder.encode(data));
-                  return true;
-                } catch {
-                  return false;
-                }
-              };
-
-              transports.set(sessionId, transport);
-
-              transport.onclose = () => {
-                logger.debug("SSE transport closed", { sessionId });
-                transports.delete(sessionId);
-                try {
-                  controller.close();
-                } catch {
-                  // Already closed
-                }
-              };
-
-              transport.onerror = (error) => {
-                logger.error("SSE transport error", { sessionId, error });
-                transports.delete(sessionId);
-                try {
-                  controller.close();
-                } catch {
-                  // Already closed
-                }
-              };
-
-              // Connect and start transport
-              mcpServer
-                .connect(transport)
-                .then(() => transport.start())
-                .catch((err) => {
-                  logger.error("Failed to start transport", { error: err });
-                  transports.delete(sessionId);
-                  try {
-                    controller.close();
-                  } catch {
-                    // Already closed
-                  }
-                });
-            },
-            cancel() {
-              // Client disconnected
-              transports.delete(sessionId);
-              closeHandler?.();
-            },
-          });
-
-          resolve(
-            new Response(stream, {
-              headers: {
-                "Content-Type": "text/event-stream",
-                "Cache-Control": "no-cache",
-                Connection: "keep-alive",
-                ...corsHeaders,
-              },
-            }),
-          );
-        });
+      // Only /mcp endpoint for MCP
+      if (url.pathname !== "/mcp") {
+        return new Response("Not Found", { status: 404 });
       }
 
-      // Message endpoint - receive messages
-      if (url.pathname === "/message" && req.method === "POST") {
-        const sessionId = url.searchParams.get("sessionId");
+      // Validate auth
+      const authHeader = req.headers.get("Authorization");
+      if (!authHeader) {
+        return Response.json(
+          { error: "Missing Authorization header" },
+          {
+            status: 401,
+            headers: { "Access-Control-Allow-Origin": "*", "WWW-Authenticate": "Bearer" },
+          },
+        );
+      }
 
-        if (!sessionId) {
-          return Response.json(
-            { error: "Missing sessionId parameter" },
-            { status: 400, headers: corsHeaders },
-          );
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+      if (token !== apiKey) {
+        return Response.json(
+          { error: "Invalid API key" },
+          { status: 401, headers: { "Access-Control-Allow-Origin": "*" } },
+        );
+      }
+
+      try {
+        const sessionId = req.headers.get("mcp-session-id");
+
+        // Existing session
+        if (sessionId && transports.has(sessionId)) {
+          const transport = transports.get(sessionId)!;
+          const response = await transport.handleRequest(req);
+          return addCorsHeaders(response);
         }
 
-        const transport = transports.get(sessionId);
-        if (!transport) {
-          return Response.json(
-            { error: "Session not found" },
-            { status: 404, headers: corsHeaders },
-          );
-        }
-
-        try {
+        // New session (POST with initialize)
+        if (req.method === "POST") {
           const body = await req.json();
 
-          // Create mock request/response for SSEServerTransport
-          const headers: Record<string, string> = {};
-          req.headers.forEach((value, key) => {
-            headers[key] = value;
-          });
-          const mockReq = {
-            body,
-            url: req.url,
-            headers,
-          };
+          if (isInitializeRequest(body)) {
+            const transport = new WebStandardStreamableHTTPServerTransport({
+              sessionIdGenerator: () => randomUUID(),
+              enableJsonResponse: true,
+              onsessioninitialized: (newSessionId: string) => {
+                logger.debug("Session initialized", { sessionId: newSessionId });
+                transports.set(newSessionId, transport);
+              },
+              onsessionclosed: (closedSessionId: string) => {
+                logger.debug("Session closed", { sessionId: closedSessionId });
+                transports.delete(closedSessionId);
+              },
+            });
 
-          let responseBody = "";
-          let responseStatus = 200;
+            await mcpServer.connect(transport);
+            const response = await transport.handleRequest(req, { parsedBody: body });
+            return addCorsHeaders(response);
+          }
 
-          const mockRes = {
-            writeHead: (status: number) => {
-              responseStatus = status;
-            },
-            end: (data?: string) => {
-              if (data) responseBody = data;
-            },
-          };
-
-          await transport.handlePostMessage(mockReq as any, mockRes as any, body);
-
-          return new Response(responseBody || null, {
-            status: responseStatus,
-            headers: { "Content-Type": "application/json", ...corsHeaders },
-          });
-        } catch (err) {
-          logger.error("Failed to handle message", { error: err, sessionId });
           return Response.json(
-            { error: "Internal server error" },
-            { status: 500, headers: corsHeaders },
+            { error: "No valid session. Send initialize request first." },
+            { status: 400, headers: { "Access-Control-Allow-Origin": "*" } },
           );
         }
-      }
 
-      return new Response("Not Found", { status: 404, headers: corsHeaders });
+        return Response.json(
+          { error: "Method not allowed. Use POST." },
+          { status: 405, headers: { "Access-Control-Allow-Origin": "*", Allow: "POST" } },
+        );
+      } catch (error) {
+        logger.error("Error handling MCP request", { error });
+        return Response.json(
+          { error: "Internal server error" },
+          { status: 500, headers: { "Access-Control-Allow-Origin": "*" } },
+        );
+      }
     },
   });
 
-  logger.info(`MCP SSE server listening on http://${host}:${port}`);
+  logger.info(`MCP HTTP server listening on http://${host}:${port}/mcp`);
 
   return {
     server: httpServer,
     stop: async () => {
-      logger.info("Shutting down SSE server...");
+      logger.info("Shutting down HTTP server...");
       for (const transport of transports.values()) {
         await transport.close();
       }
-      transports.clear();
       httpServer.stop();
     },
   };
@@ -277,8 +175,7 @@ export async function runHttpTransport(
 ): Promise<void> {
   const instance = createHttpServer(server, options);
 
-  console.log(`MCP SSE server listening on http://${options.host}:${options.port}`);
-  console.log(`SSE endpoint: http://${options.host}:${options.port}/sse`);
+  console.log(`MCP HTTP server listening on http://${options.host}:${options.port}/mcp`);
   console.log(`Health check: http://${options.host}:${options.port}/health`);
 
   await new Promise<void>((resolve) => {
