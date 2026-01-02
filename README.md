@@ -82,6 +82,62 @@ After clicking the "Install Server" button in the plugin settings, the plugin wi
 
 While the configuration process is automated, it requires your explicit permission to install the server binary and modify the Claude Desktop configuration. No additional manual configuration is required beyond this initial setup step.
 
+## Claude Code Setup
+
+[Claude Code](https://claude.ai/claude-code) is Anthropic's CLI tool for AI-assisted development. The MCP server supports running in HTTP mode to allow connections from Claude Code, which is particularly useful when:
+
+- Running Claude Code in WSL while Obsidian runs on Windows
+- Using Claude Code from remote development environments
+- Running the server as a standalone service
+
+### HTTP Mode Configuration
+
+The MCP server supports two transport modes:
+
+1. **stdio mode** (default): Used by Claude Desktop, communicates via standard input/output
+2. **HTTP mode**: Exposes the server on a network port for HTTP-based MCP clients
+
+#### Starting the HTTP Server
+
+1. Open **Obsidian Settings** → **MCP Tools**
+2. In the **HTTP Server Mode** section:
+   - Set the **Port** (default: 28081)
+   - Set the **Host** (`127.0.0.1` for localhost only, `0.0.0.0` for network access)
+   - Click **Start Server**
+3. The server will show "Running on port XXXXX" when active
+
+#### Connecting from Claude Code
+
+Add to your `~/.claude.json`:
+
+```json
+{
+  "mcpServers": {
+    "obsidian-mcp-tools": {
+      "type": "http",
+      "url": "http://YOUR_HOST_IP:28081/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_OBSIDIAN_API_KEY"
+      }
+    }
+  }
+}
+```
+
+Replace `YOUR_OBSIDIAN_API_KEY` with your Local REST API key from Obsidian Settings → Local REST API.
+
+**Finding your host IP (WSL users):**
+```bash
+ip route | grep default | awk '{print $3}'
+```
+
+#### Security
+
+- **Authentication**: The HTTP server requires a valid API key via the `Authorization` header
+- **localhost only** (`127.0.0.1`): Only accessible from the same machine
+- **All interfaces** (`0.0.0.0`): Accessible from the network (required for WSL)
+- **Firewall**: You may need to allow inbound connections on the port (Windows users: `New-NetFirewallRule -DisplayName "MCP Server" -Direction Inbound -LocalPort 28081 -Protocol TCP -Action Allow`)
+
 ## Troubleshooting
 
 If you encounter issues:

@@ -10,12 +10,26 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import { runHttpTransport, type HttpTransportOptions } from "./http-transport";
+
+export type TransportMode = "stdio" | "http";
+
+export interface ServerOptions {
+  transport?: TransportMode;
+  httpOptions?: HttpTransportOptions;
+}
 
 export class ObsidianMcpServer {
   private server: Server;
   private tools: ToolRegistry;
+  private options: ServerOptions;
 
-  constructor() {
+  constructor(options: ServerOptions = {}) {
+    this.options = {
+      transport: options.transport ?? "stdio",
+      httpOptions: options.httpOptions,
+    };
+
     this.server = new Server(
       {
         name: "obsidian-mcp-tools",
@@ -38,10 +52,15 @@ export class ObsidianMcpServer {
       logger.error("Server error", { error });
       console.error("[MCP Tools Error]", error);
     };
-    process.on("SIGINT", async () => {
-      await this.server.close();
-      process.exit(0);
-    });
+
+    // Only set up SIGINT handler for stdio mode
+    // HTTP mode handles its own shutdown
+    if (this.options.transport === "stdio") {
+      process.on("SIGINT", async () => {
+        await this.server.close();
+        process.exit(0);
+      });
+    }
   }
 
   private setupHandlers() {
@@ -64,16 +83,33 @@ export class ObsidianMcpServer {
   }
 
   async run() {
-    logger.debug("Starting server...");
-    const transport = new StdioServerTransport();
-    try {
-      await this.server.connect(transport);
-      logger.debug("Server started successfully");
-    } catch (err) {
-      logger.fatal("Failed to start server", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      process.exit(1);
+    logger.debug("Starting server...", { transport: this.options.transport });
+
+    if (this.options.transport === "http") {
+      if (!this.options.httpOptions) {
+        throw new Error("HTTP options required for HTTP transport");
+      }
+      try {
+        await runHttpTransport(this.server, this.options.httpOptions);
+        logger.debug("HTTP server stopped");
+      } catch (err) {
+        logger.fatal("Failed to start HTTP server", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        process.exit(1);
+      }
+    } else {
+      // Default: stdio transport
+      const transport = new StdioServerTransport();
+      try {
+        await this.server.connect(transport);
+        logger.debug("Server started successfully (stdio)");
+      } catch (err) {
+        logger.fatal("Failed to start server", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        process.exit(1);
+      }
     }
   }
 }

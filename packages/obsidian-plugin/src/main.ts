@@ -13,6 +13,7 @@ import {
 } from "shared";
 import { setup as setupCore } from "./features/core";
 import { setup as setupMcpServerInstall } from "./features/mcp-server-install";
+import { cleanupHttpServer } from "./features/mcp-server-install/services/http-server";
 import {
   loadLocalRestAPI,
   loadSmartSearchAPI,
@@ -29,9 +30,10 @@ export default class McpToolsPlugin extends Plugin {
     installed: false,
   };
 
-  async getLocalRestApiKey(): Promise<string | undefined> {
-    // The API key is stored in the plugin's settings
-    return this.localRestApi.plugin?.settings?.apiKey;
+  getLocalRestApiKey(): string | undefined {
+    // Read directly from the Local REST API plugin settings
+    const localRestApiPlugin = this.app.plugins.plugins["obsidian-local-rest-api"];
+    return localRestApiPlugin?.settings?.apiKey;
   }
 
   async onload() {
@@ -226,7 +228,10 @@ export default class McpToolsPlugin extends Plugin {
     }
   }
 
-  onunload() {
+  async onunload() {
+    // Stop HTTP server if running
+    await cleanupHttpServer();
+
     this.localRestApi.api?.unregister();
   }
 }

@@ -1,8 +1,13 @@
 # MCP Tools for Obsidian - Server
 
-A secure Model Context Protocol (MCP) server that provides authenticated access to Obsidian vaults. This server implements MCP endpoints for accessing notes, executing templates, and performing semantic search through Claude Desktop and other MCP clients.
+A secure Model Context Protocol (MCP) server that provides authenticated access to Obsidian vaults. This server implements MCP endpoints for accessing notes, executing templates, and performing semantic search through Claude Desktop, Claude Code, and other MCP clients.
 
 ## Features
+
+### Transport Modes
+
+- **stdio mode** (default): For Claude Desktop, communicates via standard input/output
+- **HTTP mode**: Network-accessible server for Claude Code, WSL, and remote environments
 
 ### Resource Access
 
@@ -13,9 +18,9 @@ A secure Model Context Protocol (MCP) server that provides authenticated access 
 
 ### Security
 
+- API key authentication for HTTP transport
 - Binary attestation with SLSA provenance
 - Encrypted communication via Local REST API
-- Platform-specific credential storage
 - Minimal required permissions
 
 ### Tools
@@ -37,13 +42,9 @@ bun install
 bun run build
 ```
 
-````
+## Configuration
 
-### Configuration
-
-Server configuration is managed through Claude Desktop's config file:
-
-On macOS:
+### Claude Desktop (stdio mode)
 
 ```json
 // ~/Library/Application Support/Claude/claude_desktop_config.json
@@ -53,6 +54,24 @@ On macOS:
       "command": "/path/to/mcp-server",
       "env": {
         "OBSIDIAN_API_KEY": "your-api-key"
+      }
+    }
+  }
+}
+```
+
+### Claude Code (HTTP mode)
+
+Start the HTTP server from **Obsidian Settings → MCP Tools → HTTP Server Mode**, then add to `~/.claude.json`:
+
+```json
+{
+  "mcpServers": {
+    "obsidian-mcp-tools": {
+      "type": "http",
+      "url": "http://YOUR_HOST_IP:28081/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_OBSIDIAN_API_KEY"
       }
     }
   }
@@ -139,4 +158,3 @@ For security issues, please:
 ## License
 
 [MIT License](LICENSE)
-````
